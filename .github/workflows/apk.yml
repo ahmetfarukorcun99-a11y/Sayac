@@ -1,0 +1,278 @@
+name: Sayac APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.5"
+      - name: Proje dosyalarini olustur
+        run: |
+          mkdir -p $(dirname settings.gradle.kts)
+          cat > settings.gradle.kts <<'EOF_0'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "Sayac"
+          include(":app")
+          EOF_0
+          mkdir -p $(dirname build.gradle.kts)
+          cat > build.gradle.kts <<'EOF_1'
+          plugins {
+              id("com.android.application") version "8.2.0" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.22" apply false
+          }
+          EOF_1
+          mkdir -p $(dirname app/build.gradle.kts)
+          cat > app/build.gradle.kts <<'EOF_2'
+          plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
+          android {
+              namespace = "com.example.sayac"
+              compileSdk = 34
+              defaultConfig { applicationId = "com.example.sayac"; minSdk = 26; targetSdk = 33; versionCode = 1; versionName = "1.0" }
+              compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF_2
+          mkdir -p $(dirname app/src/main/AndroidManifest.xml)
+          cat > app/src/main/AndroidManifest.xml <<'EOF_3'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <application android:label="Sayaç" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".OverlayService" android:exported="false" />
+              </application>
+          </manifest>
+          EOF_3
+          mkdir -p $(dirname app/src/main/java/com/example/sayac/MainActivity.kt)
+          cat > app/src/main/java/com/example/sayac/MainActivity.kt <<'EOF_4'
+          package com.example.sayac
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.content.SharedPreferences
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.widget.*
+
+          class MainActivity : Activity() {
+              lateinit var p: SharedPreferences
+              lateinit var sb: SeekBar
+              lateinit var info: TextView
+              lateinit var go: Button
+
+              override fun onCreate(s: Bundle?) {
+                  super.onCreate(s)
+                  p = getSharedPreferences("sayac", 0)
+                  if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
+                  val l = LinearLayout(this); l.orientation = LinearLayout.VERTICAL; l.setPadding(48, 96, 48, 48)
+                  fun t(x: String) = TextView(this).apply { text = x; textSize = 18f; setPadding(0, 32, 0, 8) }
+                  l.addView(t("Şablon"))
+                  val rg = RadioGroup(this); rg.orientation = RadioGroup.HORIZONTAL
+                  for (i in 1..2) rg.addView(RadioButton(this).apply { id = i; text = "Şablon $i"; setPadding(8, 8, 32, 8) })
+                  rg.check(p.getInt("tpl", 1))
+                  rg.setOnCheckedChangeListener { _, id -> p.edit().putInt("tpl", id).apply() }
+                  l.addView(rg)
+                  info = t(""); l.addView(info)
+                  sb = SeekBar(this); sb.max = 100; sb.progress = p.getInt("scale", 100) - 60
+                  sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                      override fun onProgressChanged(s: SeekBar?, v: Int, u: Boolean) { p.edit().putInt("scale", v + 60).apply(); showInfo() }
+                      override fun onStartTrackingTouch(s: SeekBar?) {}
+                      override fun onStopTrackingTouch(s: SeekBar?) {}
+                  })
+                  l.addView(sb)
+                  go = Button(this)
+                  go.setOnClickListener {
+                      if (OverlayService.running) { stopService(Intent(this, OverlayService::class.java)); refresh(false) }
+                      else {
+                          if (!Settings.canDrawOverlays(this)) {
+                              startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                              Toast.makeText(this, "İzni verip geri dönün", Toast.LENGTH_LONG).show(); return@setOnClickListener
+                          }
+                          startForegroundService(Intent(this, OverlayService::class.java)); refresh(true); moveTaskToBack(true)
+                      }
+                  }
+                  l.addView(go)
+                  setContentView(l)
+              }
+
+              fun showInfo() { info.text = "Boyut: %" + p.getInt("scale", 100) + (if (!sb.isEnabled) "  (sayaç açıkken değiştirilemez)" else "") }
+              fun refresh(on: Boolean) { sb.isEnabled = !on; go.text = if (on) "Sayacı kapat" else "Sayacı başlat"; showInfo() }
+              override fun onResume() { super.onResume(); refresh(OverlayService.running) }
+          }
+          EOF_4
+          mkdir -p $(dirname app/src/main/java/com/example/sayac/OverlayService.kt)
+          cat > app/src/main/java/com/example/sayac/OverlayService.kt <<'EOF_5'
+          package com.example.sayac
+
+          import android.app.*
+          import android.content.Intent
+          import android.content.SharedPreferences
+          import android.graphics.*
+          import android.graphics.drawable.GradientDrawable
+          import android.os.*
+          import android.util.TypedValue
+          import android.view.*
+          import android.widget.*
+
+          class OverlayService : Service() {
+              companion object { var running = false }
+
+              lateinit var wm: WindowManager
+              lateinit var root: LinearLayout
+              lateinit var lp: WindowManager.LayoutParams
+              lateinit var p: SharedPreferences
+              var sc = 1f
+              var open = false
+              var el = 0L; var t0 = 0L; var tick = false
+              var timeTv: TextView? = null
+              val h = Handler(Looper.getMainLooper())
+              val keys = listOf("toplam", "dogru", "yanlis")
+              val names = mapOf("toplam" to "Toplam", "dogru" to "Doğru", "yanlis" to "Yanlış")
+              val r = object : Runnable {
+                  override fun run() { if (tick) { el = SystemClock.elapsedRealtime() - t0; timeTv?.text = fmt(); h.postDelayed(this, 200) } }
+              }
+
+              override fun onBind(i: Intent?): IBinder? = null
+
+              override fun onCreate() {
+                  super.onCreate()
+                  running = true
+                  p = getSharedPreferences("sayac", 0)
+                  sc = p.getInt("scale", 100) / 100f   // boyut sadece servis başlarken okunur
+                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                  getSystemService(NotificationManager::class.java)
+                      .createNotificationChannel(NotificationChannel("s", "Sayaç", NotificationManager.IMPORTANCE_LOW))
+                  startForeground(1, Notification.Builder(this, "s").setContentTitle("Sayaç açık")
+                      .setSmallIcon(android.R.drawable.ic_menu_edit).build())
+                  root = LinearLayout(this); root.orientation = LinearLayout.VERTICAL
+                  lp = WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT)
+                  lp.gravity = Gravity.TOP or Gravity.START
+                  lp.x = p.getInt("x", 20); lp.y = p.getInt("y", 200)
+                  build()
+                  wm.addView(root, lp)
+              }
+
+              override fun onDestroy() {
+                  running = false; tick = false
+                  try { wm.removeView(root) } catch (e: Exception) {}
+                  super.onDestroy()
+              }
+
+              fun d(v: Int) = (v * resources.displayMetrics.density * sc).toInt()
+              fun fmt(): String { val s = el / 1000; return "%02d.%02d.%02d".format(s / 3600, s % 3600 / 60, s % 60) }
+              fun rect(rad: Int, fill: Int) = GradientDrawable().apply { setColor(fill); setStroke(d(3), Color.BLACK); cornerRadius = d(rad).toFloat() }
+
+              fun tv(t: String, sz: Int, bold: Boolean = false, c: (() -> Unit)? = null): TextView {
+                  val v = TextView(this)
+                  v.text = t; v.setTextColor(Color.BLACK); v.gravity = Gravity.CENTER
+                  v.setTextSize(TypedValue.COMPLEX_UNIT_PX, d(sz).toFloat())
+                  if (bold) v.typeface = Typeface.DEFAULT_BOLD
+                  if (c != null) v.setOnClickListener { c() }
+                  return v
+              }
+
+              fun btn(t: String, c: () -> Unit): TextView {
+                  val v = tv(t, 20, true, c)
+                  v.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE); setStroke(d(3), Color.BLACK) }
+                  v.layoutParams = LinearLayout.LayoutParams(d(40), d(40)).apply { setMargins(d(3), d(3), d(3), d(3)) }
+                  return v
+              }
+
+              fun chg(k: String, dl: Int) {
+                  val t = p.getInt("toplam", 0); val dg = p.getInt("dogru", 0); val y = p.getInt("yanlis", 0)
+                  val v = p.getInt(k, 0) + dl
+                  if (v < 0 || v > 999) return
+                  if (k == "toplam" && v < dg + y) return          // toplam, doğru+yanlış'ın altına inemez
+                  if (k != "toplam" && dg + y + dl > t) return      // doğru+yanlış toplamı geçemez
+                  p.edit().putInt(k, v).apply(); build()
+              }
+
+              fun row(k: String, label: Boolean): LinearLayout {
+                  val l = LinearLayout(this); l.gravity = Gravity.CENTER_VERTICAL
+                  l.addView(btn("−") { chg(k, -1) })
+                  l.addView(tv("%03d".format(p.getInt(k, 0)), 24, true).apply { minWidth = d(56) })
+                  l.addView(btn("+") { chg(k, 1) })
+                  if (label) l.addView(tv(names[k]!!, 16).apply { setPadding(d(8), 0, 0, 0) })
+                  return l
+              }
+
+              fun sure(): LinearLayout {
+                  val c = LinearLayout(this); c.orientation = LinearLayout.VERTICAL
+                  val a = LinearLayout(this); a.gravity = Gravity.CENTER_VERTICAL
+                  a.addView(tv("Süre", 16).apply { paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG; setPadding(0, 0, d(12), 0) })
+                  a.addView(btn("▶") { if (!tick) { tick = true; t0 = SystemClock.elapsedRealtime() - el; h.post(r) } })
+                  a.addView(btn("❚❚") { tick = false })
+                  a.addView(btn("■") { tick = false; el = 0; timeTv?.text = fmt() })
+                  c.addView(a)
+                  timeTv = tv(fmt(), 30, true); c.addView(timeTv)
+                  return c
+              }
+
+              fun build() {
+                  root.removeAllViews()
+                  val tpl = p.getInt("tpl", 1)
+                  // Üst çubuk: taşıma, şablon değiştirme, kapatma
+                  val hd = LinearLayout(this); hd.gravity = Gravity.CENTER_VERTICAL; hd.setBackgroundColor(Color.LTGRAY)
+                  val drag = tv("✥ taşı", 14); drag.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                  drag.setPadding(d(8), d(8), d(8), d(8)); drag.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                  var sx = 0f; var sy = 0f; var ox = 0; var oy = 0
+                  drag.setOnTouchListener { _, e ->
+                      when (e.action) {
+                          MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; ox = lp.x; oy = lp.y }
+                          MotionEvent.ACTION_MOVE -> { lp.x = ox + (e.rawX - sx).toInt(); lp.y = oy + (e.rawY - sy).toInt(); wm.updateViewLayout(root, lp) }
+                          MotionEvent.ACTION_UP -> p.edit().putInt("x", lp.x).putInt("y", lp.y).apply()
+                      }
+                      true
+                  }
+                  hd.addView(drag)
+                  hd.addView(tv("⇄", 20, true) { p.edit().putInt("tpl", if (tpl == 1) 2 else 1).apply(); build() }.apply { setPadding(d(12), 0, d(12), 0) })
+                  hd.addView(tv("✕", 20, true) { stopSelf() }.apply { setPadding(d(12), 0, d(12), 0) })
+                  root.addView(hd)
+
+                  val pill = LinearLayout(this); pill.gravity = Gravity.CENTER_VERTICAL
+                  pill.background = rect(28, Color.WHITE); pill.setPadding(d(12), d(8), d(12), d(8))
+                  val col = LinearLayout(this); col.orientation = LinearLayout.VERTICAL
+                  if (tpl == 1) for (k in keys) col.addView(row(k, true)) else col.addView(row("toplam", false))
+                  pill.addView(col)
+                  pill.addView(btn(if (open) "▲" else "▼") { open = !open; build() })
+                  root.addView(pill)
+
+                  if (open) {
+                      val box = LinearLayout(this); box.orientation = LinearLayout.VERTICAL
+                      box.background = rect(6, Color.WHITE); box.setPadding(d(12), d(8), d(12), d(8))
+                      if (tpl == 2) for (k in keys) box.addView(row(k, true))
+                      box.addView(sure())
+                      root.addView(box)
+                  }
+              }
+          }
+          EOF_5
+      - name: APK derle
+        run: gradle assembleDebug --no-daemon
+      - name: Yayinla
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.run_number }}
+          name: Sayac APK ${{ github.run_number }}
+          files: app/build/outputs/apk/debug/app-debug.apk
